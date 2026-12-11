@@ -145,7 +145,7 @@ def read_image(image_bytes: bytes) -> tuple[str | None, list[str] | None]:
     img = cv2.imdecode(np.frombuffer(image_bytes, np.uint8), cv2.IMREAD_COLOR)
     if img is None:
         raise ValueError("not an image")
-    qr, _, _ = cv2.QRCodeDetector().detectAndDecode(img)
+    qr = _decode_qr(cv2, img)
     try:
         result, _ = _ocr()(img)
         lines = [r[1] for r in result or []]
@@ -153,6 +153,22 @@ def read_image(image_bytes: bytes) -> tuple[str | None, list[str] | None]:
         log.warning("Aadhaar OCR unavailable")
         lines = None
     return qr or None, lines
+
+
+def _decode_qr(cv2, img) -> str | None:
+    """Secure QRs are dense (version 20+), and the classic detector misses some of them: try more robust ones in turn."""
+    detectors = [cv2.QRCodeDetector()] + ([cv2.QRCodeDetectorAruco()] if hasattr(cv2, "QRCodeDetectorAruco") else [])
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)       # evens out phone-photo lighting
+    for candidate in (img, binary):
+        for det in detectors:
+            try:
+                text, _, _ = det.detectAndDecode(candidate)
+            except cv2.error:
+                continue
+            if text:
+                return text
+    return None
 
 
 _engine = None
