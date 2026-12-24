@@ -16,6 +16,7 @@ sklearn-crfsuite==0.5.0
 uvicorn[standard]==0.54.0
 python-multipart==0.0.33
 rapidocr-onnxruntime==1.4.4
+zxing-cpp==3.2.2      # robust decoder for dense Aadhaar secure QRs (OpenCV is the fallback)
 langgraph==1.0.7
 langgraph-checkpoint-postgres==3.2.0
 psycopg[binary,pool]==3.3.6

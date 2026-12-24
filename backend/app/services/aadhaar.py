@@ -39,7 +39,6 @@ _NUMBER_RE = re.compile(r"(?<!\d)(\d{4})[ -]?(\d{4})[ -]?(\d{4})(?!\d)")
 _DOB_RE = re.compile(r"(\d{2})[/-](\d{2})[/-](\d{4})")
 _YOB_RE = re.compile(r"(?:year of birth|yob)\D{0,5}(\d{4})", re.IGNORECASE)
 _GENDER_RE = re.compile(r"\b(female|male|transgender)\b", re.IGNORECASE)
-_NOISE_RE = re.compile(r"government|india|aadhaar|unique|authority|dob|birth|male|female|address|vid|\d", re.IGNORECASE)
 
 
 def verhoeff_valid(number: str) -> bool:
@@ -79,13 +78,22 @@ def _norm_gender(v: str | None) -> str | None:
 class QrResult:
     present: bool = False
     parsed: bool = False
-    signature: str = "absent"        # valid | invalid | unverified (no certificate configured) | absent
+    signature: str = "absent"        # valid | invalid | unverified (no certificate configured) | unsigned (old XML QR) | absent
     data: CardData = field(default_factory=CardData)
 
 
 def parse_secure_qr(raw: str, certificate_pem: bytes | None = None) -> QrResult:
     """UIDAI secure QR: a decimal big integer -> GZIP -> fields separated by 0xFF, followed by a 256-byte RSA-SHA256 signature."""
     out = QrResult(present=True)
+    if raw.lstrip().startswith("<"):         # pre-2019 cards: plain XML, readable by any scanner, but not signed
+        attrs = dict(re.findall(r'(\w+)\s*=\s*"([^"]*)"', raw))
+        uid = re.sub(r"\D", "", attrs.get("uid", ""))
+        if not (attrs.get("name") or uid):
+            return out
+        out.data = CardData(name=attrs.get("name", "").strip() or None, dob=_norm_dob(attrs.get("dob")) or _norm_dob(attrs.get("yob")),
+                            gender=_norm_gender(attrs.get("gender")), last4=uid[-4:] if len(uid) >= 4 else None)
+        out.parsed, out.signature = True, "unsigned"
+        return out
     try:
         n = int(raw.strip())
         data = gzip.decompress(n.to_bytes((n.bit_length() + 7) // 8, "big"))
@@ -113,33 +121,120 @@ def parse_secure_qr(raw: str, certificate_pem: bytes | None = None) -> QrResult:
 
 
 # ─────────────────────────── OCR text
-def parse_ocr_lines(lines: list[str]) -> CardData:
-    text = "\n".join(lines)
+# Aadhaar comes as a card (front/back) or as the long A4 letter: an address block ("To ..."), the enrolment number, then the
+# card's front and back printed side by side in two columns, with a VID. Reading order mixes those columns, so fields are
+# found from box positions: the name is the Latin line directly above the date of birth in the same column.
+_VID_RE = re.compile(r"(?<!\d)\d{4}[ -]?\d{4}[ -]?\d{4}[ -]?\d{4}(?!\d)")     # 16-digit Virtual ID, not the Aadhaar number
+_ENROL_RE = re.compile(r"\d{4}\s*/\s*\d{5}\s*/\s*\d{5}")                       # enrolment number on the letter
+_MASKED_RE = re.compile(r"[xX*]{4}[ -]?[xX*]{4}[ -]?(\d{4})(?!\d)")
+_DOB_LABEL_RE = re.compile(r"\bdob\b|d\.o\.b|birth|\u091c\u0928\u094d\u092e", re.IGNORECASE)     # DOB / Date of Birth / Hindi "janm"
+_OTHER_DATE_RE = re.compile(r"issue|download|print|generat|signed|signature|valid|enrol", re.IGNORECASE)
+_NAME_RE = re.compile(r"[A-Za-z][A-Za-z .']{2,79}")
+_NOISE_RE = re.compile(
+    r"government|india|aadhaar|aadhar|unique|identification|authority|dob|birth|year|male|female|transgender|address|vid|"
+    r"enrol|enroll|issue|download|print|date|signature|signed|digitally|valid|help|www|uidai|gov|your|mera|pehchaan|identity|"
+    r"proof|citizenship|information|\bto\b|s/o|d/o|w/o|c/o|\d", re.IGNORECASE)
+
+
+@dataclass
+class OcrBox:
+    text: str
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+
+    @property
+    def h(self) -> float:
+        return max(self.y1 - self.y0, 1.0)
+
+
+def _rows(boxes: list[OcrBox]) -> list[OcrBox]:
+    """Merge boxes on one printed line of one column ("DOB:" + "14/05/1999"); boxes in the other column stay apart."""
+    rows: list[OcrBox] = []
+    for b in sorted(boxes, key=lambda b: (b.y0 + b.y1) / 2):
+        for r in rows:
+            same_line = abs((b.y0 + b.y1) / 2 - (r.y0 + r.y1) / 2) < 0.5 * min(b.h, r.h)
+            near = b.x0 - r.x1 < 1.5 * max(b.h, r.h) and r.x0 - b.x1 < 1.5 * max(b.h, r.h)
+            if same_line and near:
+                left, right = (r, b) if r.x0 <= b.x0 else (b, r)
+                r.text = f"{left.text} {right.text}"
+                r.x0, r.y0, r.x1, r.y1 = min(r.x0, b.x0), min(r.y0, b.y0), max(r.x1, b.x1), max(r.y1, b.y1)
+                break
+        else:
+            rows.append(OcrBox(b.text, b.x0, b.y0, b.x1, b.y1))
+    return rows
+
+
+def _clean(text: str) -> str:
+    return _ENROL_RE.sub(" ", _VID_RE.sub(" ", text))
+
+
+def parse_ocr(boxes: list[OcrBox]) -> CardData:
+    rows = _rows([b for b in boxes if b.text and b.text.strip()])
     d = CardData()
-    m = _NUMBER_RE.search(text)
-    if m:
-        d.number = m[1] + m[2] + m[3]
-        d.last4 = m[3]
-    m = _DOB_RE.search(text)
-    if m:
-        d.dob = f"{m[1]}-{m[2]}-{m[3]}"
+
+    # number: the letter prints it several times; take the most frequent checksum-valid one, never the VID or enrolment no.
+    found: dict[str, int] = {}
+    for r in rows:
+        for m in _NUMBER_RE.finditer(_clean(r.text)):
+            n = m[1] + m[2] + m[3]
+            found[n] = found.get(n, 0) + 1
+    if found:
+        valid = [n for n in found if verhoeff_valid(n)]
+        d.number = max(valid or found, key=lambda n: found[n])
+        d.last4 = d.number[-4:]
     else:
-        m = _YOB_RE.search(text)
-        d.dob = m[1] if m else None
-    m = _GENDER_RE.search(text)
-    d.gender = _norm_gender(m[1]) if m else None
-    # the name is the Latin-script line printed just above the date of birth
-    idx = next((i for i, l in enumerate(lines) if _DOB_RE.search(l) or _YOB_RE.search(l)), None)
-    for line in reversed(lines[:idx] if idx is not None else []):
-        clean = line.strip()
-        if re.fullmatch(r"[A-Za-z][A-Za-z .']{2,79}", clean) and not _NOISE_RE.search(clean):
-            d.name = clean
+        m = next((m for r in rows for m in [_MASKED_RE.search(r.text)] if m), None)
+        d.last4 = m[1] if m else None
+
+    # the letter also prints "Issue Date" and "Download Date": prefer a line labelled DOB, never one of those
+    dated = [r for r in rows if _DOB_RE.search(r.text) or _YOB_RE.search(r.text)]
+    dob_rows = [r for r in dated if _DOB_LABEL_RE.search(r.text)] or [r for r in dated if not _OTHER_DATE_RE.search(r.text)]
+    for r in dob_rows:
+        m = _DOB_RE.search(r.text)
+        if m:
+            d.dob = f"{m[1]}-{m[2]}-{m[3]}"
             break
+    if not d.dob and dob_rows:
+        d.dob = _YOB_RE.search(dob_rows[0].text)[1]
+    m = next((m for r in rows for m in [_GENDER_RE.search(r.text)] if m), None)
+    d.gender = _norm_gender(m[1]) if m else None
+
+    def is_name(r: OcrBox) -> bool:
+        t = r.text.strip()
+        return bool(_NAME_RE.fullmatch(t)) and not _NOISE_RE.search(t) and len(t.split()) <= 6
+
+    # name: nearest Latin line above a date-of-birth line, in the same column
+    best: tuple[float, OcrBox] | None = None
+    for dr in dob_rows:
+        for r in rows:
+            gap = dr.y0 - r.y1
+            same_col = min(r.x1, dr.x1) - max(r.x0, dr.x0) > 0 or abs(r.x0 - dr.x0) < 3 * dr.h
+            if -0.3 * dr.h <= gap <= 5 * dr.h and same_col and r is not dr and is_name(r):
+                if best is None or gap < best[0]:
+                    best = (gap, r)
+    if best:
+        d.name = best[1].text.strip()
+    else:                                   # letter address block: "To" on its own line, then the name
+        ordered = sorted(rows, key=lambda r: (r.y0, r.x0))
+        for i, r in enumerate(ordered[:-1]):
+            if r.text.strip().lower().rstrip(",:") == "to":
+                below = sorted((o for o in ordered[i + 1:] if abs(o.x0 - r.x0) < 3 * r.h), key=lambda o: o.y0)
+                if below and is_name(below[0]):
+                    d.name = below[0].text.strip()
+                break
     return d
 
 
-def read_image(image_bytes: bytes) -> tuple[str | None, list[str] | None]:
-    """(raw QR payload, OCR lines). OCR lines are None if the OCR engine is unavailable."""
+def parse_ocr_lines(lines: list[str] | list[OcrBox]) -> CardData:
+    """Plain lines in reading order (one column), as from a simple card scan; OCR boxes are passed through."""
+    return parse_ocr([t if isinstance(t, OcrBox) else OcrBox(t, 0, i * 40, 20 * max(len(t), 1), i * 40 + 30)
+                      for i, t in enumerate(lines)])
+
+
+def read_image(image_bytes: bytes) -> tuple[str | None, list[OcrBox] | None]:
+    """(raw QR payload, OCR boxes). OCR boxes are None if the OCR engine is unavailable."""
     import cv2
     import numpy as np
     img = cv2.imdecode(np.frombuffer(image_bytes, np.uint8), cv2.IMREAD_COLOR)
@@ -147,27 +242,63 @@ def read_image(image_bytes: bytes) -> tuple[str | None, list[str] | None]:
         raise ValueError("not an image")
     qr = _decode_qr(cv2, img)
     try:
-        result, _ = _ocr()(img)
-        lines = [r[1] for r in result or []]
+        h, w = img.shape[:2]
+        scale = 1600 / max(h, w) if max(h, w) < 1600 else 1.0        # small phone crops: enlarge so print is legible
+        src = cv2.resize(img, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC) if scale > 1 else img
+        result, _ = _ocr()(src)
+        boxes = []
+        for pts, text, _score in result or []:
+            xs, ys = [p[0] / scale for p in pts], [p[1] / scale for p in pts]
+            boxes.append(OcrBox(text, min(xs), min(ys), max(xs), max(ys)))
     except Exception:  # noqa: BLE001 - OCR is one signal among several; never include card content in logs
         log.warning("Aadhaar OCR unavailable")
-        lines = None
-    return qr or None, lines
+        boxes = None
+    return qr or None, boxes
 
 
 def _decode_qr(cv2, img) -> str | None:
-    """Secure QRs are dense (version 20+), and the classic detector misses some of them: try more robust ones in turn."""
+    """Secure QRs are dense (version 20+). On a long-format letter the QR is a small part of a large page, so after the
+    whole image, try overlapping tiles enlarged to a size the detectors handle well, each plain and binarised."""
     detectors = [cv2.QRCodeDetector()] + ([cv2.QRCodeDetectorAruco()] if hasattr(cv2, "QRCodeDetectorAruco") else [])
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)       # evens out phone-photo lighting
-    for candidate in (img, binary):
-        for det in detectors:
-            try:
-                text, _, _ = det.detectAndDecode(candidate)
-            except cv2.error:
-                continue
-            if text:
-                return text
+    try:
+        import zxingcpp                      # ZXing handles dense, skewed and unevenly lit codes far better than OpenCV
+    except ImportError:
+        zxingcpp = None
+
+    def attempt(candidate) -> str | None:
+        gray = cv2.cvtColor(candidate, cv2.COLOR_BGR2GRAY) if candidate.ndim == 3 else candidate
+        if zxingcpp is not None:
+            for r in zxingcpp.read_barcodes(gray, formats=zxingcpp.BarcodeFormat.QRCode):
+                if r.text:
+                    return r.text
+        _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)   # evens out phone-photo lighting
+        for c in (candidate, binary):
+            for det in detectors:
+                try:
+                    text, _, _ = det.detectAndDecode(c)
+                except cv2.error:
+                    continue
+                if text:
+                    return text
+        return None
+
+    def fit(c, target=1400):
+        h, w = c.shape[:2]
+        f = target / max(h, w)
+        return cv2.resize(c, None, fx=f, fy=f, interpolation=cv2.INTER_CUBIC if f > 1 else cv2.INTER_AREA) if abs(f - 1) > 0.15 else c
+
+    found = attempt(img) or attempt(fit(img))
+    if found:
+        return found
+    h, w = img.shape[:2]
+    for n in (2, 3):                                  # 2x2 then 3x3 grid, tiles overlap by half a step
+        th, tw = int(h / n * 1.5), int(w / n * 1.5)
+        for gy in range(n):
+            for gx in range(n):
+                y0, x0 = min(int(gy * h / n), max(h - th, 0)), min(int(gx * w / n), max(w - tw, 0))
+                found = attempt(fit(img[y0:y0 + th, x0:x0 + tw]))
+                if found:
+                    return found
     return None
 
 
@@ -178,7 +309,7 @@ def _ocr():
     global _engine
     if _engine is None:
         from rapidocr_onnxruntime import RapidOCR
-        _engine = RapidOCR()
+        _engine = RapidOCR(max_side_len=3200)        # A4 letters: keep small print readable instead of shrinking to 2000 px
     return _engine
 
 
@@ -222,6 +353,8 @@ def evaluate(qr: QrResult | None, ocr: CardData | None, *, expected_name: str, e
         add("secure_qr", "warn", "The QR code is not a UIDAI secure QR.")
     elif qr.signature == "valid":
         add("secure_qr", "pass", "UIDAI digital signature is valid.")
+    elif qr.signature == "unsigned":
+        add("secure_qr", "warn", "Old-style QR without a digital signature: its data was read, but authenticity can't be proven.")
     elif qr.signature == "invalid":
         add("secure_qr", "fail", "The QR signature is invalid: the data was altered or not issued by UIDAI.")
     else:
@@ -274,5 +407,5 @@ def verify_image(image_bytes: bytes, *, expected_name: str, expected_dob: date |
     raw_qr, lines = read_image(image_bytes)
     cert = Path(cert_path).read_bytes() if cert_path else None
     qr = parse_secure_qr(raw_qr, cert) if raw_qr else None
-    ocr = parse_ocr_lines(lines) if lines else None
+    ocr = parse_ocr(lines) if lines else None
     return evaluate(qr, ocr, expected_name=expected_name, expected_dob=expected_dob, expected_gender=expected_gender, hash_key=hash_key)

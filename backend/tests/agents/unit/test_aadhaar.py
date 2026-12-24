@@ -131,3 +131,87 @@ def test_real_image_pipeline_with_a_synthetic_card():
     assert raw_qr, "QR should decode"
     out = run(A.parse_secure_qr(raw_qr, CERT), A.parse_ocr_lines(lines))
     assert out.status == "verified", (out.checks, lines)
+
+
+# ─────────────────────────── long-format letter (A4: address block, then card front and back side by side)
+def letter_boxes(number, name="Aditya Rao", vid="9134 5678 9012 3456"):
+    """OCR boxes as RapidOCR returns them for the letter: two columns whose lines sit at the same heights."""
+    B = A.OcrBox
+    num = f"{number[:4]} {number[4:8]} {number[8:]}"
+    return [
+        B("Enrolment No.: 1234/12345/12345", 60, 40, 700, 70),
+        B("To", 60, 100, 100, 130), B(name, 60, 140, 300, 170), B("S/O Ramesh Rao", 60, 180, 330, 210),
+        B("12 MG Road, Bengaluru", 60, 220, 420, 250), B("Your Aadhaar No. :", 60, 300, 380, 330), B(num, 400, 300, 640, 330),
+        # left column: front of the card
+        B("Government of India", 60, 500, 420, 530), B(name, 220, 560, 420, 590),
+        B("DOB:", 220, 600, 300, 630), B("14/05/1999", 310, 600, 480, 630), B("MALE", 220, 640, 310, 670), B(num, 160, 720, 420, 750),
+        # right column: back of the card, same heights
+        B("Unique Identification Authority of India", 760, 500, 1400, 530), B("Address:", 760, 560, 900, 590),
+        B("S/O Ramesh Rao", 760, 600, 1000, 630), B("Karnataka 560001", 760, 640, 1050, 670), B(num, 820, 720, 1080, 750),
+        B(f"VID : {vid}", 400, 800, 900, 830),
+    ]
+
+
+def test_long_format_letter_two_columns():
+    n = valid_number()
+    d = A.parse_ocr(letter_boxes(n))
+    assert (d.name, d.dob, d.gender, d.number) == ("Aditya Rao", "14-05-1999", "M", n)
+    assert run(A.parse_secure_qr(secure_qr(ref=n[-4:]), CERT), d).status == "verified"
+
+
+def test_vid_and_enrolment_number_are_not_the_aadhaar_number():
+    d = A.parse_ocr([A.OcrBox("VID : 9134 5678 9012 3456", 0, 0, 500, 30), A.OcrBox("Enrolment No.: 1234/12345/12345", 0, 40, 500, 70)])
+    assert d.number is None
+
+
+def test_name_from_address_block_when_no_dob_line():
+    d = A.parse_ocr([A.OcrBox("To", 60, 100, 100, 130), A.OcrBox("Priya Sharma", 60, 140, 300, 170), A.OcrBox("D/O Ravi Sharma", 60, 180, 330, 210)])
+    assert d.name == "Priya Sharma"
+
+
+def test_masked_aadhaar_gives_last4_only():
+    d = A.parse_ocr_lines(["Aditya Rao", "DOB: 14/05/1999", "MALE", "XXXX XXXX 9012"])
+    assert d.number is None and d.last4 == "9012"
+
+
+def test_old_xml_qr_is_read_but_not_trusted():
+    raw = '<?xml version="1.0" encoding="UTF-8"?><PrintLetterBarcodeData uid="234567890124" name="Aditya Rao" gender="M" yob="1999" dob="14/05/1999"/>'
+    q = A.parse_secure_qr(raw, CERT)
+    assert q.parsed and q.signature == "unsigned"
+    assert (q.data.name, q.data.dob, q.data.gender, q.data.last4) == ("Aditya Rao", "14-05-1999", "M", "0124")
+    assert run(q, None).status == "review"           # readable by any scanner, so it proves nothing on its own
+
+
+def test_real_image_pipeline_with_a_synthetic_long_format_letter():
+    pytest.importorskip("rapidocr_onnxruntime")
+    qrcode = pytest.importorskip("qrcode")
+    from io import BytesIO
+
+    from PIL import Image, ImageDraw, ImageFont
+    n = valid_number()
+    page = Image.new("RGB", (1654, 2339), "white")                  # A4 at 200 dpi
+    draw = ImageDraw.Draw(page)
+    font = ImageFont.load_default(size=30)
+    for b in letter_boxes(n):
+        draw.text((b.x0 + 40, b.y0 + 300), b.text, fill="black", font=font)
+    qr = qrcode.QRCode(error_correction=qrcode.constants.ERROR_CORRECT_L, box_size=4, border=4)
+    qr.add_data(secure_qr(ref=n[-4:]))
+    code = qr.make_image(fill_color="black", back_color="white").get_image().convert("RGB")
+    page.paste(code, (1654 - code.width - 60, 2339 - code.height - 120))     # QR small in a corner of a big page
+    buf = BytesIO()
+    page.save(buf, "PNG")
+    raw_qr, boxes = A.read_image(buf.getvalue())
+    assert raw_qr, "QR on the letter should decode"
+    d = A.parse_ocr(boxes)
+    assert (d.name, d.dob, d.number) == ("Aditya Rao", "14-05-1999", n), [b.text for b in boxes]
+    assert run(A.parse_secure_qr(raw_qr, CERT), d).status == "verified"
+
+
+def test_issue_and_download_dates_are_not_the_date_of_birth():
+    n = valid_number()
+    B = A.OcrBox
+    extra = [B("Issue Date: 01/02/2015", 760, 420, 1100, 450), B("Download Date: 16/12/2026", 60, 20, 500, 35)]
+    d = A.parse_ocr(extra + letter_boxes(n))
+    assert (d.name, d.dob) == ("Aditya Rao", "14-05-1999")
+    unlabelled = A.parse_ocr([B("Aditya Rao", 0, 0, 200, 30), B("Issue Date: 01/02/2015", 0, 40, 300, 70), B("14/05/1999", 0, 80, 200, 110)])
+    assert unlabelled.dob == "14-05-1999"

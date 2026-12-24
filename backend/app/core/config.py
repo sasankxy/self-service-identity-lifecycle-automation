@@ -47,6 +47,7 @@ class Settings(BaseSettings):
     # --- Aadhaar verification of joiners ---
     aadhaar_required: bool = False       # true: a joiner request can't be approved until the Aadhaar check passes
     aadhaar_uidai_cert_path: str = ""    # UIDAI's public certificate (PEM); without it the secure QR signature can't be checked
+    aadhaar_keep_card_data: bool = True  # false: keep only the verdict, no masked number or hash (so no duplicate-card check)
 
     # --- JWT ---
     jwt_algorithm: str = "HS256"

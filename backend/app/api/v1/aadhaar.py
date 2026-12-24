@@ -118,6 +118,8 @@ async def upload(request: Request, file: UploadFile = File(...), consent: bool =
     finally:
         del image
     checks, final = out.checks, out.status
+    if not s.aadhaar_keep_card_data:             # verdict only: nothing derived from the card number is kept
+        out.masked, out.number_hash = None, None
     if out.number_hash:
         other = (await db.execute(select(IdentityVerification.id).where(IdentityVerification.number_hash == out.number_hash,
                                                                         IdentityVerification.identity_id != v.identity_id))).first()
