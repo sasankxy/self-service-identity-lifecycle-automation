@@ -1,0 +1,17 @@
+**/venv
+**/.venv
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.env
+**/*.pem
+**/*.dump
+**/dump.rdb
+.git
+.github
+docs
+backend/tests
+backend/eval
+*.txt
+!backend/requirements*.txt
+eval_redteam_results.json

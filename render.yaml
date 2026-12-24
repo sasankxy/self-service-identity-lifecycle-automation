@@ -1,0 +1,76 @@
+# Render Blueprint: New > Blueprint, pick this repo. Creates the app, PostgreSQL and Redis (Key Value).
+# You are asked for the values marked `sync: false` (the Groq API key and the first admin's login).
+services:
+  - type: web
+    name: identityos
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: ENV
+        value: prod
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: TRUST_PROXY_HEADERS
+        value: "true"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: identityos-db
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: identityos-redis
+          property: connectionString
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: CSRF_SECRET
+        generateValue: true
+      # Agent layer (Groq, OpenAI-compatible)
+      - key: AGENT_MODE
+        value: graph
+      - key: AGENT_CHECKPOINTER
+        value: postgres
+      - key: SLM_ENABLED
+        value: "false"
+      - key: AGENT_LLM_ENABLED
+        value: "true"
+      - key: AGENT_LLM_BASE_URL
+        value: https://api.groq.com/openai/v1
+      - key: AGENT_MODEL_DEFAULT
+        value: openai/gpt-oss-120b
+      - key: AGENT_MODEL_FAST
+        value: openai/gpt-oss-20b
+      - key: AGENT_MODEL_GUARD
+        value: openai/gpt-oss-20b
+      - key: AGENT_LLM_API_KEY
+        sync: false
+      # Aadhaar: required for joiners, keep only the verdict (no card number or hash)
+      - key: AADHAAR_REQUIRED
+        value: "true"
+      - key: AADHAAR_KEEP_CARD_DATA
+        value: "false"
+      # First Super Administrator, created on start-up
+      - key: BOOTSTRAP_ADMIN_EMAIL
+        sync: false
+      - key: BOOTSTRAP_ADMIN_PASSWORD
+        sync: false
+      - key: BOOTSTRAP_ADMIN_NAME
+        value: Administrator
+
+  - type: keyvalue
+    name: identityos-redis
+    plan: free
+    region: singapore
+    maxmemoryPolicy: noeviction
+    ipAllowList: []          # internal connections only
+
+databases:
+  - name: identityos-db
+    plan: free
+    region: singapore
+    databaseName: identityos
+    user: identityos
+    ipAllowList: []          # internal connections only
