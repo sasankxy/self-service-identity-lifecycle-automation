@@ -15,6 +15,7 @@
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
   <link rel="stylesheet" href="style.css" />
   <link rel="stylesheet" href="auth.css" />
+  <link rel="stylesheet" href="responsive.css" />
 </head>
 
 <body class="auth-pending">
@@ -130,11 +131,17 @@
       </div>
     </div>
   </aside>
+  <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
 
   <!-- MAIN APP CONTAINER -->
   <main class="main" id="main-content">
     <!-- TOPBAR -->
     <header class="topbar">
+      <button class="icon-btn menu-btn" id="menu-btn" type="button" aria-label="Open navigation" aria-controls="sidebar"
+        aria-expanded="false">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+      </button>
       <div class="topbar__left">
         <div class="breadcrumb" id="breadcrumb">IdentityOS / Dashboard</div>
         <h1 class="page-title" id="page-title">Dashboard</h1>
@@ -144,6 +151,13 @@
           <span class="status-dot-green" id="sys-dot"></span>
           <span id="sys-text">Checking…</span>
         </div>
+        <button class="icon-btn search-toggle" id="search-toggle" type="button" aria-label="Search" aria-expanded="false">
+          <svg width="17" height="17" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd"
+              d="M8 4a4 4 0 100 8 4 4 0 000-8zM2 8a6 6 0 1110.89 3.476l4.817 4.817a1 1 0 01-1.414 1.414l-4.816-4.816A6 6 0 012 8z"
+              clip-rule="evenodd" />
+          </svg>
+        </button>
         <div class="search-bar">
           <svg width="15" height="15" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
             <path fill-rule="evenodd"
@@ -907,6 +921,7 @@
   <script src="pages.js"></script>
   <script src="voice.js"></script>
   <script src="notifications.js"></script>
+  <script src="mobile-nav.js"></script>
 </body>
 
 </html>

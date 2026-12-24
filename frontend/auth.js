@@ -56,7 +56,9 @@ const Auth = (() => {
       await fetchCsrf();
       return request(path, { method, body, _noRetry, _csrfRetried: true });
     }
-    if (res.status === 401 && err.code === 'token_expired' && !_noRetry) {
+    // the access cookie's max-age equals the token's lifetime, so after expiry the browser drops it and the
+    // server sees no token at all (not_authenticated) rather than an expired one: both mean "try the refresh cookie"
+    if (res.status === 401 && (err.code === 'token_expired' || err.code === 'not_authenticated') && !_noRetry) {
       try { await refreshSession(); } catch { redirectToLogin('expired'); throw new ApiError(401, 'session_expired', 'Your session has expired.'); }
       return request(path, { method, body, _noRetry: true, _csrfRetried });
     }

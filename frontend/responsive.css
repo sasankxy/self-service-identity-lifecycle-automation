@@ -214,7 +214,8 @@ canvas { max-width: 100%; }
 /* ── Login page ──────────────────────────────────────────────────────── */
 @media (max-width: 800px) {
   .auth-body { padding: 1rem; }
-  .auth-shell { width: min(480px, 100%); }
+  .auth-shell { width: min(480px, 100%); grid-template-columns: 1fr; }
+  .auth-aside { display: none; }
   /* The navy aside is hidden here, so show a compact brand header instead */
   .auth-mobile-brand { display: flex; align-items: center; gap: .65rem; margin-bottom: 1.25rem; }
   .auth-mobile-brand strong { font-size: 1.1rem; letter-spacing: -.01em; }
